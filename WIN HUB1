@@ -1,0 +1,576 @@
+-- ===================================================================
+-- 🌟 WINS HUB (Final Code - Rainbow GUI, Line/Box ESP, Noclip Fix, Bottom Left Toggle Button)
+-- ===================================================================
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local workspace = game:GetService("Workspace")
+local player = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local Drawing = Drawing or nil 
+
+-- Variables 
+local playerHumanoid = nil
+local baseSpeed = 16
+local currentModSpeed = 60    
+local aimLoopConn = nil       
+local visualLoopConn = nil    
+local guiLoopConn = nil             -- New: สำหรับควบคุมการเปลี่ยนสี GUI
+local visualDrawings = {}     
+local currentRainbowHue = 0   
+
+local runModEnabled = false
+local flyModEnabled = false
+local clipModEnabled = false 
+local antiAFKModEnabled = false
+local aimbotModEnabled = false      
+local boxVisEnabled = false         
+local lineVisEnabled = false        
+
+local bodyGyro, bodyVelocity = nil, nil  
+
+-- ตรวจสอบและลบ GUI เก่า (ถ้ามี)
+if game.CoreGui:FindFirstChild("WINS_HUB_MAIN_MENU") then game.CoreGui.WINS_HUB_MAIN_MENU:Destroy() end
+if game.CoreGui:FindFirstChild("W_TOGGLE_BUTTON_GUI") then game.CoreGui.W_TOGGLE_BUTTON_GUI:Destroy() end
+
+-- ===================================================================
+-- 🎨 RAINBOW FUNCTION (NEW/MODIFIED)
+-- ===================================================================
+
+local function getRainbowColor()
+    currentRainbowHue = (currentRainbowHue + 0.005) % 1 -- ปรับความเร็วเปลี่ยนสี
+    return Color3.fromHSV(currentRainbowHue, 1, 1)
+end
+
+-- ===================================================================
+-- UTILITY & PLAYER FUNCTIONS
+-- ===================================================================
+
+local function getHRoot()
+    local character = player.Character or player.CharacterAdded:Wait()
+    return character:WaitForChild("HumanoidRootPart")
+end
+
+local function refreshHumanoid()
+    local character = player.Character or player.CharacterAdded:Wait()
+    playerHumanoid = character:WaitForChild("Humanoid")
+    
+    if runModEnabled then 
+        playerHumanoid.WalkSpeed = currentModSpeed
+    else
+        playerHumanoid.WalkSpeed = baseSpeed
+    end
+    
+    playerHumanoid.JumpPower = 50 
+end
+player.CharacterAdded:Connect(refreshHumanoid)
+refreshHumanoid()
+
+local function clearPhysics()
+    if bodyGyro then bodyGyro:Destroy() end
+    if bodyVelocity then bodyVelocity:Destroy() end
+    bodyGyro, bodyVelocity = nil, nil
+end
+
+local function toggleWalkNoclip(enabled)
+    clipModEnabled = enabled
+    local char = player.Character
+    if char then
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = not enabled
+            end
+        end
+    end
+end
+
+-- ===================================================================
+-- 👁️ VISUALS (ESP) FUNCTIONS
+-- ===================================================================
+
+local function clearVisuals()
+    for _, v in visualDrawings do
+        if v and v.Remove then v:Remove() end
+    end
+    visualDrawings = {}
+end
+
+local function worldToScreen(vector)
+    local screenPos, visible = Camera:WorldToScreenPoint(vector)
+    return Vector2.new(screenPos.X, screenPos.Y), visible
+end
+
+local function drawESP()
+    clearVisuals() 
+    if not (boxVisEnabled or lineVisEnabled) or not Drawing then 
+        return 
+    end
+
+    local myHRP = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+    if not myHRP then return end
+    
+    local lineStart = worldToScreen(myHRP.Position)
+    local color = getRainbowColor() -- ใช้สีรุ้ง
+    
+    for _, plr in Players:GetPlayers() do
+        if plr ~= player and plr.Character and plr.Character:FindFirstChild("Humanoid") and plr.Character.Humanoid.Health > 0 then
+            local head = plr.Character:FindFirstChild("Head")
+            local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+            if head and hrp then
+                local headPos, headVisible = worldToScreen(head.Position)
+                local footPos, footVisible = worldToScreen(hrp.Position - Vector3.new(0, hrp.Size.Y/2, 0))
+                
+                if headVisible or footVisible then
+                    
+                    -- Line ESP
+                    if lineVisEnabled and lineStart then
+                        local line = Drawing.new("Line")
+                        line.From = lineStart
+                        line.To = headPos
+                        line.Color = color
+                        line.Thickness = 1
+                        line.Visible = true
+                        table.insert(visualDrawings, line)
+                    end
+
+                    -- Box ESP
+                    if boxVisEnabled then
+                        local ySize = math.abs(headPos.Y - footPos.Y)
+                        local xSize = ySize * 0.45 
+                        
+                        local box = Drawing.new("Square")
+                        box.Size = Vector2.new(xSize, ySize)
+                        box.Position = Vector2.new(headPos.X - xSize/2, headPos.Y)
+                        box.Color = color
+                        box.Thickness = 1
+                        box.Filled = false
+                        box.Visible = true
+                        table.insert(visualDrawings, box)
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function updateVisualLoop()
+    if boxVisEnabled or lineVisEnabled then
+        if not visualLoopConn then
+            visualLoopConn = RunService.RenderStepped:Connect(drawESP)
+        end
+    else
+        if visualLoopConn then visualLoopConn:Disconnect() end
+        visualLoopConn = nil
+        clearVisuals()
+    end
+end
+
+
+-- ===================================================================
+-- ⚔️ COMBAT FUNCTIONS (เหมือนเดิม)
+-- ===================================================================
+
+local function findTarget()
+    local target = nil
+    local distance = math.huge
+    local myHRP = player.Character and player.Character:FindFirstChild("HumanoidRootPart") and player.Character.HumanoidRootPart.Position
+
+    if not myHRP then return nil end
+
+    for _, plr in Players:GetPlayers() do
+        if plr ~= player and plr.Character and plr.Character:FindFirstChild("Head") and plr.Character:FindFirstChild("Humanoid") and plr.Character.Humanoid.Health > 0 then
+            local head = plr.Character.Head
+            local currentDistance = (myHRP - head.Position).Magnitude
+            
+            if currentDistance < distance then
+                distance = currentDistance
+                target = plr
+            end
+        end
+    end
+    return target
+end
+
+local function aimbotProcess()
+    if aimbotModEnabled and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+        local targetPlayer = findTarget()
+        if targetPlayer then
+            local head = targetPlayer.Character:FindFirstChild("Head")
+            if head then
+                local currentCFrame = Camera.CFrame
+                local targetVector = (head.Position - currentCFrame.Position).unit
+                local newCFrame = CFrame.new(currentCFrame.Position, currentCFrame.Position + targetVector)
+                Camera.CFrame = newCFrame 
+            end
+        end
+    end
+end
+
+-- ===================================================================
+-- A. Main GUI: WINS HUB
+-- ===================================================================
+
+local gui = Instance.new("ScreenGui", game.CoreGui) 
+gui.Name = "WINS_HUB_MAIN_MENU"
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Enabled = false 
+gui.DisplayOrder = 999 
+
+local FRAME_WIDTH = 450
+local FRAME_HEIGHT = 500 
+local mainFrame = Instance.new("Frame", gui)
+mainFrame.Size = UDim2.new(0, FRAME_WIDTH, 0, FRAME_HEIGHT)
+mainFrame.Position = UDim2.new(0.5, -FRAME_WIDTH/2, 0.5, -FRAME_HEIGHT/2)
+mainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 20) 
+mainFrame.BackgroundTransparency = 0.10 
+mainFrame.Active = true
+mainFrame.Draggable = true 
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 10) 
+
+local uiStroke = Instance.new("UIStroke", mainFrame)
+uiStroke.Color = Color3.fromRGB(80, 80, 80) 
+uiStroke.Thickness = 1
+uiStroke.Transparency = 0.1
+
+local title = Instance.new("TextLabel", mainFrame)
+title.Size = UDim2.new(1, 0, 0, 40)
+title.Position = UDim2.new(0, 0, 0, 0)
+title.BackgroundTransparency = 1 
+title.Text = "WINS HUB" 
+title.Font = Enum.Font.Arcade 
+title.TextSize = 28
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+
+local closeBtn = Instance.new("TextButton", mainFrame)
+closeBtn.Size = UDim2.new(0, 30, 0, 30)
+closeBtn.Position = UDim2.new(1, -35, 0, 5)
+closeBtn.Text = "X"
+closeBtn.Font = Enum.Font.SourceSansBold
+closeBtn.TextSize = 20
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.BackgroundColor3 = Color3.fromRGB(255, 60, 60)
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 8)
+
+closeBtn.MouseButton1Click:Connect(function()
+    if playerHumanoid then
+        playerHumanoid.WalkSpeed = baseSpeed
+    end
+    clearPhysics()
+    toggleWalkNoclip(false)
+    if aimLoopConn then aimLoopConn:Disconnect() end 
+    updateVisualLoop()
+    if guiLoopConn then guiLoopConn:Disconnect() end -- ยุติ GUI Loop
+
+    gui:Destroy() 
+    if game.CoreGui:FindFirstChild("W_TOGGLE_BUTTON_GUI") then
+        game.CoreGui.W_TOGGLE_BUTTON_GUI:Destroy()
+    end
+end)
+
+local contentFrame = Instance.new("ScrollingFrame", mainFrame)
+contentFrame.Size = UDim2.new(0.9, 0, 0.85, 0)
+contentFrame.Position = UDim2.new(0.5, 0, 0.53, 0)
+contentFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+contentFrame.BackgroundTransparency = 1
+contentFrame.ScrollBarThickness = 6
+contentFrame.CanvasSize = UDim2.new(0, 0, 0, 0) 
+
+local contentLayout = Instance.new("UIListLayout", contentFrame)
+contentLayout.Padding = UDim.new(0, 10)
+contentLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+contentLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+local function createButton(text, layoutOrder, backgroundColor)
+    local btn=Instance.new("TextButton",contentFrame)
+    btn.Size=UDim2.new(0.95,0,0,45) 
+    btn.Text=text
+    btn.BackgroundColor3=backgroundColor or Color3.fromRGB(40,40,40)
+    btn.TextColor3=Color3.fromRGB(255,255,255)
+    btn.Font=Enum.Font.GothamBold
+    btn.TextSize=18
+    Instance.new("UICorner",btn).CornerRadius=UDim.new(0,8)
+    btn.LayoutOrder = layoutOrder
+    
+    -- Store button reference to update color later
+    btn.Name = "FeatureButton" .. layoutOrder
+    
+    return btn
+end
+
+-- ===================================================================
+-- ⚙️ INPUTS & SETTINGS 
+-- ===================================================================
+local inputFrame = Instance.new("Frame", contentFrame)
+inputFrame.Size = UDim2.new(0.95, 0, 0, 40) 
+inputFrame.BackgroundTransparency = 1
+inputFrame.LayoutOrder = 1
+local inputLayout = Instance.new("UIListLayout", inputFrame)
+inputLayout.FillDirection = Enum.FillDirection.Horizontal
+inputLayout.Padding = UDim.new(0, 5)
+
+-- Speed Input Box
+local speedTextBox = Instance.new("TextBox", inputFrame)
+speedTextBox.Size = UDim2.new(1, 0, 0, 35) 
+speedTextBox.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+speedTextBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+speedTextBox.PlaceholderText = "Speed: "..currentModSpeed
+speedTextBox.Text = tostring(currentModSpeed)
+speedTextBox.Font = Enum.Font.Gotham
+speedTextBox.TextSize = 18
+Instance.new("UICorner", speedTextBox).CornerRadius = UDim.new(0, 6)
+
+local function updateSpeed()
+    local newSpeed = tonumber(speedTextBox.Text)
+    if newSpeed and newSpeed >= 0 then
+        currentModSpeed = newSpeed
+        if runModEnabled and playerHumanoid then playerHumanoid.WalkSpeed = currentModSpeed end
+        speedTextBox.PlaceholderText = "Speed: "..currentModSpeed
+    else
+        speedTextBox.Text = tostring(currentModSpeed)
+    end
+end
+speedTextBox.FocusLost:Connect(function(enterPressed) if enterPressed then updateSpeed() end end)
+
+
+-- Divider 
+local divider0 = Instance.new("TextLabel", contentFrame)
+divider0.Size = UDim2.new(1, 0, 0, 2)
+divider0.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+divider0.LayoutOrder = 2
+
+-- ===================================================================
+-- 🏃 MOVEMENT, COMBAT & UTILITY FEATURES (รวมทั้งหมด)
+-- ===================================================================
+
+-- 1. Run Speed Toggle 
+local speedBtn=createButton("1. วิ่งเร็ว: ปิด", 3, Color3.fromRGB(70, 70, 70))
+speedBtn.MouseButton1Click:Connect(function()
+    runModEnabled=not runModEnabled
+    speedBtn.Text = runModEnabled and "1. วิ่งเร็ว: เปิด" or "1. วิ่งเร็ว: ปิด"
+    -- สีของปุ่มจะถูกจัดการโดย GUI Loop
+    if playerHumanoid then playerHumanoid.WalkSpeed = runModEnabled and currentModSpeed or baseSpeed end
+end)
+
+-- 2. Fly Toggle 
+local flyBtn=createButton("2. โหมดบิน (Fly): ปิด", 4, Color3.fromRGB(70, 70, 70))
+local flyToggle = function()
+    flyModEnabled = not flyModEnabled
+    flyBtn.Text = flyModEnabled and "2. โหมดบิน (Fly): เปิด" or "2. โหมดบิน (Fly): ปิด"
+    -- สีของปุ่มจะถูกจัดการโดย GUI Loop
+    
+    if flyModEnabled then
+        toggleWalkNoclip(false) 
+        local hrp = getHRoot()
+        playerHumanoid.PlatformStand = true
+        bodyGyro = Instance.new("BodyGyro", hrp)
+        bodyVelocity = Instance.new("BodyVelocity", hrp)
+        bodyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+        bodyVelocity.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+        hrp.Velocity = Vector3.new(0,0,0)
+        
+        local flyLoopConn = nil
+        flyLoopConn = RunService.RenderStepped:Connect(function()
+            if not flyModEnabled then flyLoopConn:Disconnect() return end
+            bodyGyro.CFrame = Camera.CFrame 
+            local v = Vector3.zero
+            
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then v = v + Camera.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then v = v - Camera.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then v = v - Camera.CFrame.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then v = v + Camera.CFrame.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then v = v + Vector3.new(0, 1, 0) end
+            if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then v = v - Vector3.new(0, 1, 0) end
+            
+            bodyVelocity.Velocity = v * currentModSpeed
+        end)
+    else
+        clearPhysics()
+        playerHumanoid.PlatformStand = false
+    end
+end
+flyBtn.MouseButton1Click:Connect(flyToggle)
+
+-- 3. Noclip Toggle 
+local noclipBtn=createButton("3. เดินทะลุ (Noclip): ปิด", 5, Color3.fromRGB(70, 70, 70))
+noclipBtn.MouseButton1Click:Connect(function()
+    clipModEnabled = not clipModEnabled
+    noclipBtn.Text = clipModEnabled and "3. เดินทะลุ (Noclip): เปิด" or "3. เดินทะลุ (Noclip): ปิด"
+    -- สีของปุ่มจะถูกจัดการโดย GUI Loop
+    
+    if clipModEnabled then
+        flyModEnabled = false 
+        flyBtn.Text = "2. โหมดบิน (Fly): ปิด"
+        -- flyBtn.BackgroundColor3 = Color3.fromRGB(70, 70, 70) 
+        clearPhysics()
+        playerHumanoid.PlatformStand = false
+        toggleWalkNoclip(true) 
+    else
+        toggleWalkNoclip(false) 
+        refreshHumanoid() 
+    end
+end)
+
+-- 4. Aimbot Toggle 
+local aimbotBtn=createButton("4. ล็อกหัว (Silent Aim): ปิด", 6, Color3.fromRGB(70, 70, 70))
+aimbotBtn.MouseButton1Click:Connect(function()
+    aimbotModEnabled = not aimbotModEnabled
+    aimbotBtn.Text = aimbotModEnabled and "4. ล็อกหัว (Silent Aim): เปิด" or "4. ล็อกหัว (Silent Aim): ปิด"
+    -- สีของปุ่มจะถูกจัดการโดย GUI Loop
+    
+    if aimbotModEnabled and not aimLoopConn then
+        aimLoopConn = RunService.RenderStepped:Connect(aimbotProcess)
+    elseif not aimbotModEnabled and aimLoopConn then
+        aimLoopConn:Disconnect()
+        aimLoopConn = nil
+    end
+end)
+
+-- 5. Anti-AFK 
+local afkBtn=createButton("5. Anti-AFK: ปิด", 7, Color3.fromRGB(70, 70, 70))
+local afkConnection = nil
+afkBtn.MouseButton1Click:Connect(function()
+    antiAFKModEnabled = not antiAFKModEnabled
+    afkBtn.Text = antiAFKModEnabled and "5. Anti-AFK: เปิด" or "5. Anti-AFK: ปิด"
+    -- สีของปุ่มจะถูกจัดการโดย GUI Loop
+    
+    if antiAFKModEnabled then
+        afkConnection = RunService.RenderStepped:Connect(function()
+            local hrp = getHRoot()
+            if hrp then hrp.CFrame = hrp.CFrame end 
+        end)
+    elseif afkConnection then
+        afkConnection:Disconnect()
+        afkConnection = nil
+    end
+end)
+
+-- 6. Box ESP (กรอบครอบตัว)
+local boxBtn=createButton("6. Box ESP (กรอบ): ปิด", 8, Color3.fromRGB(70, 70, 70))
+boxBtn.MouseButton1Click:Connect(function()
+    boxVisEnabled = not boxVisEnabled
+    boxBtn.Text = boxVisEnabled and "6. Box ESP (กรอบ): เปิด" or "6. Box ESP (กรอบ): ปิด"
+    -- สีของปุ่มจะถูกจัดการโดย GUI Loop
+    updateVisualLoop()
+end)
+
+-- 7. Line ESP (เส้นจากตัวเรา)
+local lineBtn=createButton("7. Line ESP (เส้น): ปิด", 9, Color3.fromRGB(70, 70, 70))
+lineBtn.MouseButton1Click:Connect(function()
+    lineVisEnabled = not lineVisEnabled
+    lineBtn.Text = lineVisEnabled and "7. Line ESP (เส้น): เปิด" or "7. Line ESP (เส้น): ปิด"
+    -- สีของปุ่มจะถูกจัดการโดย GUI Loop
+    updateVisualLoop()
+end)
+
+
+-- Update Canvas Size 
+RunService.RenderStepped:Wait() 
+contentFrame.CanvasSize = UDim2.new(0, 0, 0, contentLayout.AbsoluteContentSize.Y + 20)
+
+
+-- ===================================================================
+-- B. Toggle Button 'W' (Bottom Left)
+-- ===================================================================
+
+local toggleGui = Instance.new("ScreenGui", game.CoreGui)
+toggleGui.Name = "W_TOGGLE_BUTTON_GUI" 
+toggleGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local TOGGLE_SIZE = 100
+
+local toggleBtn = Instance.new("TextButton", toggleGui)
+toggleBtn.Size = UDim2.new(0, TOGGLE_SIZE, 0, TOGGLE_SIZE) 
+toggleBtn.AnchorPoint = Vector2.new(0, 1) 
+toggleBtn.Position = UDim2.new(0, 15, 1, -(TOGGLE_SIZE + 15)) 
+toggleBtn.Text = "W" 
+toggleBtn.Font = Enum.Font.Arcade
+toggleBtn.TextSize = 65 
+toggleBtn.BackgroundTransparency = 0
+-- toggleBtn.BackgroundColor3 จะถูกกำหนดโดย GUI Loop
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255) 
+toggleBtn.BorderSizePixel = 0
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 15)
+
+local toggleStroke = Instance.new("UIStroke", toggleBtn)
+-- toggleStroke.Color จะถูกกำหนดโดย GUI Loop
+toggleStroke.Thickness = 2
+toggleStroke.Transparency = 0
+
+local isDragging = false
+local dragStart = Vector2.new()
+local startPosition = UDim2.new()
+
+local function updateTogglePosition(input)
+    local newPos = startPosition + UDim2.new(0, input.Position.X - dragStart.X, 0, input.Position.Y - dragStart.Y)
+    toggleBtn.Position = newPos
+end
+
+toggleBtn.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        isDragging = true
+        dragStart = input.Position
+        startPosition = toggleBtn.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                isDragging = false
+            end
+        end)
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) and isDragging then
+        updateTogglePosition(input)
+    end
+end)
+
+toggleBtn.MouseButton1Click:Connect(function()
+    gui.Enabled = not gui.Enabled 
+end)
+
+-- ===================================================================
+-- 🌈 RAINBOW GUI LOOP
+-- ===================================================================
+
+local function updateRainbowGUI()
+    local color = getRainbowColor()
+    local mainColor = Color3.new(color.R * 0.5, color.G * 0.5, color.B * 0.5) -- สีโทนมืดลงสำหรับพื้นหลัง
+
+    -- 1. Main Frame Outline
+    uiStroke.Color = color
+    
+    -- 2. Toggle Button 'W'
+    toggleBtn.BackgroundColor3 = color
+    toggleStroke.Color = color
+    
+    -- 3. Feature Buttons
+    for _, btn in contentFrame:GetChildren() do
+        if btn:IsA("TextButton") and string.find(btn.Name, "FeatureButton") then
+            local isEnabled = false
+            -- ตรวจสอบสถานะของปุ่ม
+            if btn == speedBtn then isEnabled = runModEnabled 
+            elseif btn == flyBtn then isEnabled = flyModEnabled
+            elseif btn == noclipBtn then isEnabled = clipModEnabled
+            elseif btn == aimbotBtn then isEnabled = aimbotModEnabled
+            elseif btn == afkBtn then isEnabled = antiAFKModEnabled
+            elseif btn == boxBtn then isEnabled = boxVisEnabled
+            elseif btn == lineBtn then isEnabled = lineVisEnabled end
+            
+            if isEnabled then
+                -- ถ้าเปิด ให้เป็นสีรุ้งเต็ม
+                btn.BackgroundColor3 = color
+            else
+                -- ถ้าปิด ให้เป็นสีเทาเข้ม
+                btn.BackgroundColor3 = Color3.fromRGB(70, 70, 70) 
+            end
+        end
+    end
+end
+
+guiLoopConn = RunService.RenderStepped:Connect(updateRainbowGUI)
+
+-- ทำให้ GUI หลักแสดงผลครั้งแรกเมื่อโหลด
+gui.Enabled = true
+
+print("WINS HUB Loaded. GUI is now RAINBOW. Click 'W' to toggle.")
